@@ -43,6 +43,37 @@ describe('transcribeWithGranite', () => {
     delete process.env.GRANITE_VLM_URL;
     delete process.env.GRANITE_VLM_MODEL;
   });
+  it('GRANITE_DOCLING_FORMAT=doclang sends the Granite-Docling-V2 DocLang settings', async () => {
+    process.env.GRANITE_DOCLING_FORMAT = 'doclang';
+    const spy = mockFetchOnce({ status: 'success', document: { md_content: '## H' } });
+    await transcribeWithGranite({ fileBytes: Buffer.from('x'), mimeType: 'application/pdf', fileName: 'a.pdf' });
+    delete process.env.GRANITE_DOCLING_FORMAT;
+    const cfg = JSON.parse((spy.mock.calls[0]![1]!.body as FormData).get('vlm_pipeline_custom_config') as string);
+    expect(cfg.model_spec.name).toBe('Granite-Docling-V2-500M');
+    expect(cfg.model_spec.default_repo_id).toBe('ibm-granite/granite-docling-v2-500m');
+    expect(cfg.model_spec.prompt).toBe('<doclang>');
+    expect(cfg.model_spec.response_format).toBe('doclang');
+    // vLLM strips a matched stop string, and docling drops a page without its closing </doclang>
+    expect(cfg.model_spec.stop_strings).toEqual([]);
+    expect(cfg.model_spec.max_new_tokens).toBe(16384);
+    expect(cfg.engine_options.params).toEqual({
+      model: 'granite-docling', skip_special_tokens: false, max_tokens: 16384, temperature: 0,
+    });
+    expect(cfg.engine_options.concurrency).toBe(4);
+    expect(cfg.engine_options.timeout).toBe(400);
+  });
+
+  it('GRANITE_DOCLING_FORMAT unset keeps the 258M DocTags settings', async () => {
+    delete process.env.GRANITE_DOCLING_FORMAT;
+    const spy = mockFetchOnce({ status: 'success', document: { md_content: '## H' } });
+    await transcribeWithGranite({ fileBytes: Buffer.from('x'), mimeType: 'application/pdf', fileName: 'a.pdf' });
+    const cfg = JSON.parse((spy.mock.calls[0]![1]!.body as FormData).get('vlm_pipeline_custom_config') as string);
+    expect(cfg.model_spec.name).toBe('Granite-Docling-258M');
+    expect(cfg.model_spec.stop_strings).toEqual(['</doctag>', '<|end_of_text|>']);
+    expect(cfg.engine_options.params.max_tokens).toBe(4096);
+    expect(cfg.engine_options.params.temperature).toBeUndefined();
+  });
+
   it('throws on a non-ok docling-serve response (so the caller can fall back)', async () => {
     mockFetchOnce({ detail: 'boom' }, false);
     await expect(transcribeWithGranite({ fileBytes: Buffer.from('x'), mimeType: 'application/pdf', fileName: 'a.pdf' }))

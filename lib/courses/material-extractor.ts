@@ -520,6 +520,27 @@ const GRANITE_MODEL_SPEC = {
 } as const;
 
 /**
+ * Granite-Docling-V2-500M (DocLang output), selected with GRANITE_DOCLING_FORMAT=doclang.
+ * The Spark serves it under the same model id `granite-docling`, so the model and these
+ * settings must switch together: the old spec on the new model (or the reverse) fails.
+ * Values from the GC Spark session's tests, 2026-12-08:
+ *  - prompt exactly `<doclang>` (a longer style prompt returned an empty `<doclang/>`
+ *    on a single handwritten line);
+ *  - stop_strings EMPTY: vLLM strips a matched stop string from the output, and docling
+ *    (vlm_pipeline `_extract_doclang_fragment`) drops the page unless `</doclang>` is present;
+ *  - 16384 tokens: a page cut off before `</doclang>` is dropped whole (context is 32768).
+ */
+const GRANITE_V2_MODEL_SPEC = {
+  ...GRANITE_MODEL_SPEC,
+  name: 'Granite-Docling-V2-500M',
+  default_repo_id: 'ibm-granite/granite-docling-v2-500m',
+  prompt: '<doclang>',
+  response_format: 'doclang',
+  stop_strings: [],
+  max_new_tokens: 16384,
+} as const;
+
+/**
  * Transcribe an image-based document via docling-serve's Granite-Docling VLM
  * pipeline, offloading the VLM inference to Granite on the DGX Spark (docling-serve
  * renders pages + parses DocTags→markdown locally; only inference is remote).
@@ -537,6 +558,10 @@ export async function transcribeWithGranite(
   const baseUrl = (process.env.DOCLING_URL?.trim() || 'http://localhost:5001').replace(/\/$/, '');
   const sparkUrl = process.env.GRANITE_VLM_URL?.trim() || 'http://130.127.162.68:8080/v1/chat/completions';
   const sparkModel = process.env.GRANITE_VLM_MODEL?.trim() || 'granite-docling';
+  const v2 = process.env.GRANITE_DOCLING_FORMAT?.trim() === 'doclang';
+  const params = v2
+    ? { model: sparkModel, skip_special_tokens: false, max_tokens: 16384, temperature: 0 }
+    : { model: sparkModel, skip_special_tokens: false, max_tokens: 4096 };
   // Per-request custom VLM config: docling-serve renders + parses locally, but runs
   // Granite inference on the Spark (engine_type 'api'). engine_options carries the
   // endpoint + params; model_spec is embedded above (the HTTP enum can't name a remote model).
@@ -547,11 +572,11 @@ export async function transcribeWithGranite(
       // Service-identity label for the Spark gateway's access log — docling-serve
       // relays these headers on its Granite inference calls.
       headers: { 'X-Client': 'curriculum-granite' },
-      params: { model: sparkModel, skip_special_tokens: false, max_tokens: 4096 },
+      params,
       timeout: 400.0,
       concurrency: 4,
     },
-    model_spec: GRANITE_MODEL_SPEC,
+    model_spec: v2 ? GRANITE_V2_MODEL_SPEC : GRANITE_MODEL_SPEC,
     scale: 2.0,
     // max_size = docling's native render-side downsample (the required ApiVlmOptions
     // field) — left `null` before, so docling rasterized slides to 3840×2160 and fed
